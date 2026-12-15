@@ -5,8 +5,11 @@ import com.example.floodmonitor.exception.ResourceNotFoundException;
 import com.example.floodmonitor.model.*;
 import com.example.floodmonitor.repository.MeasurementRepository;
 import com.example.floodmonitor.repository.StationRepository;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.*;
@@ -15,32 +18,50 @@ import java.util.stream.Collectors;
 @Service
 public class StationService {
 
+    public static final int DEFAULT_LIMIT = 100;
+    public static final int MAX_LIMIT = 1000;
+
     private final StationRepository stationRepository;
     private final MeasurementRepository measurementRepository;
+    private Clock clock;
 
-    public StationService(StationRepository stationRepository, MeasurementRepository measurementRepository) {
+    @Value("${measurement.max-age-minutes:60}")
+    private long maxMeasurementAgeMinutes = 60;
+
+    public StationService(StationRepository stationRepository,
+                          MeasurementRepository measurementRepository,
+                          Clock clock) {
         this.stationRepository = stationRepository;
         this.measurementRepository = measurementRepository;
+        this.clock = clock;
     }
 
     public List<Station> getAllStations(String river, Boolean isActive, String warningLevelStr) {
         WarningLevel warningLevel = parseWarningLevel(warningLevelStr);
+        return getAllStations(river, isActive, warningLevel);
+    }
+
+    public List<Station> getAllStations(String river, Boolean isActive, WarningLevel warningLevel) {
+        String normalizedRiver = (river != null && !river.isBlank()) ? river.trim() : null;
 
         return stationRepository.findAll().stream()
-                .filter(s -> river == null || s.getRiver().equalsIgnoreCase(river.trim()))
+                .filter(s -> normalizedRiver == null || s.getRiver().equalsIgnoreCase(normalizedRiver))
                 .filter(s -> isActive == null || s.getIsActive() == isActive)
                 .filter(s -> {
                     if (warningLevel == null) {
                         return true;
                     }
                     Optional<Measurement> latest = measurementRepository.findLatestByStationId(s.getId());
-                    WarningLevel currentLevel = latest.map(Measurement::getWarningLevel).orElse(WarningLevel.UNKNOWN);
+                    WarningLevel currentLevel = getEffectiveWarningLevel(latest.orElse(null));
                     return currentLevel == warningLevel;
                 })
                 .collect(Collectors.toList());
     }
 
     public Station getStationById(String id) {
+        if (id == null || id.isBlank()) {
+            throw new BadRequestException("Station ID darf nicht leer sein.");
+        }
         return stationRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Station '" + id + "' wurde nicht gefunden"));
     }
@@ -81,52 +102,57 @@ public class StationService {
     }
 
     public Measurement getLatestMeasurement(String stationId) {
-        getStationById(stationId); // validates station exists
+        getStationById(stationId);
         return measurementRepository.findLatestByStationId(stationId)
                 .orElseThrow(() -> new ResourceNotFoundException("Keine Messwerte für Station '" + stationId + "' vorhanden"));
     }
 
     public List<Measurement> getMeasurements(String stationId, String fromStr, String toStr, Integer limit, String warningLevelStr) {
-        getStationById(stationId); // validates station exists
-
         Instant from = parseInstant(fromStr, "from");
         Instant to = parseInstant(toStr, "to");
+        WarningLevel warningLevel = parseWarningLevel(warningLevelStr);
+        return getMeasurements(stationId, from, to, limit, warningLevel);
+    }
+
+    public List<Measurement> getMeasurements(String stationId, Instant from, Instant to, Integer limit, WarningLevel warningLevel) {
+        getStationById(stationId);
 
         if (from != null && to != null && from.isAfter(to)) {
-            throw new BadRequestException("Der Parameter 'from' (" + fromStr + ") darf nicht nach 'to' (" + toStr + ") liegen.");
+            throw new BadRequestException("Der Parameter 'from' (" + from + ") darf nicht nach 'to' (" + to + ") liegen.");
         }
 
-        if (limit != null && (limit <= 0 || limit > 1000)) {
-            throw new BadRequestException("Der Parameter 'limit' muss zwischen 1 und 1000 liegen.");
+        if (limit != null && (limit <= 0 || limit > MAX_LIMIT)) {
+            throw new BadRequestException("Der Parameter 'limit' muss zwischen 1 und " + MAX_LIMIT + " liegen.");
         }
 
-        WarningLevel warningLevel = parseWarningLevel(warningLevelStr);
-        int finalLimit = (limit != null) ? limit : 100;
-
+        int finalLimit = (limit != null) ? limit : DEFAULT_LIMIT;
         return measurementRepository.findByStationId(stationId, from, to, warningLevel, finalLimit);
     }
 
     public List<Alert> getAlerts(String river, String warningLevelStr) {
         WarningLevel filterLevel = parseWarningLevel(warningLevelStr);
+        return getAlerts(river, filterLevel);
+    }
+
+    public List<Alert> getAlerts(String river, WarningLevel filterLevel) {
+        String normalizedRiver = (river != null && !river.isBlank()) ? river.trim() : null;
 
         return stationRepository.findAll().stream()
-                .filter(s -> river == null || s.getRiver().equalsIgnoreCase(river.trim()))
+                .filter(s -> normalizedRiver == null || s.getRiver().equalsIgnoreCase(normalizedRiver))
                 .map(s -> {
                     Optional<Measurement> latestOpt = measurementRepository.findLatestByStationId(s.getId());
                     if (latestOpt.isEmpty()) {
                         return null;
                     }
                     Measurement m = latestOpt.get();
-                    WarningLevel level = m.getWarningLevel();
+                    WarningLevel level = getEffectiveWarningLevel(m);
 
-                    // If a specific filter is set, match it.
-                    // If no filter is set, show active warnings (WARNING or CRITICAL)
-                    if (filterLevel != null) {
-                        if (level != filterLevel) return null;
-                    } else {
-                        if (level != WarningLevel.WARNING && level != WarningLevel.CRITICAL) {
-                            return null;
-                        }
+                    // Ein Alert liegt nur bei aktuellem WARNING oder CRITICAL vor
+                    if (level != WarningLevel.WARNING && level != WarningLevel.CRITICAL) {
+                        return null;
+                    }
+                    if (filterLevel != null && level != filterLevel) {
+                        return null;
                     }
 
                     String msg = "Wasserstand " + m.getWaterLevel() + " cm (Warnwert: "
@@ -135,6 +161,21 @@ public class StationService {
                 })
                 .filter(Objects::nonNull)
                 .collect(Collectors.toList());
+    }
+
+    public boolean isOutdated(Measurement measurement) {
+        if (measurement == null || measurement.getTimestamp() == null) {
+            return true;
+        }
+        Instant cutoff = clock.instant().minus(Duration.ofMinutes(maxMeasurementAgeMinutes));
+        return measurement.getTimestamp().isBefore(cutoff);
+    }
+
+    public WarningLevel getEffectiveWarningLevel(Measurement measurement) {
+        if (measurement == null || measurement.getStatus() != StationStatus.ONLINE || isOutdated(measurement)) {
+            return WarningLevel.UNKNOWN;
+        }
+        return measurement.getWarningLevel();
     }
 
     public StationStatistics getStatistics(String stationId) {
@@ -160,6 +201,10 @@ public class StationService {
 
         return new StationStatistics(station.getId(), minWater, maxWater, avgWater, avgFlow, totalRain,
                 list.size(), warningCount, criticalCount);
+    }
+
+    public void setClock(Clock clock) {
+        this.clock = clock;
     }
 
     private Instant parseInstant(String text, String paramName) {

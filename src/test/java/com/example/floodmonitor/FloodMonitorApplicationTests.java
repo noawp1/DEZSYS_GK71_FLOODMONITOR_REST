@@ -25,7 +25,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 @SpringBootTest
 @AutoConfigureMockMvc
 @TestPropertySource(properties = {
-        "simulation.enabled=false"
+        "simulation.enabled=false",
+        "grpc.server.enabled=false"
 })
 class FloodMonitorApplicationTests {
 

@@ -1,6 +1,24 @@
-# DEZSYS GK71 - Flood Monitor REST
+# DEZSYS GK71 - Flood Monitor (REST & gRPC)
 
-Schulprojekt im Fach Dezentrale Systeme: Eine Spring-Boot-Anwendung für ein Hochwasser-Frühwarnsystem mit REST-Schnittstelle, XML/JSON-Unterstützung und Webclient.
+Schulprojekt im Fach Dezentrale Systeme: Eine Spring-Boot-Anwendung für ein Hochwasser-Frühwarnsystem mit REST-Schnittstelle (JSON/XML), Webclient und einer gRPC-Schnittstelle inkl. Python-Client und Server-Streaming.
+
+> **Hinweis zur gRPC-Erweiterung:** Die vollständige Dokumentation zum gRPC-Vertrag, Python-Client, Vergleich mit REST, den Antworten auf die 13 Theoriefragen sowie dem Umsetzungslog befindet sich in [`GRPC_DOKUMENTATION.md`](GRPC_DOKUMENTATION.md).
+
+### Schnellstart (gRPC + REST)
+```bash
+# Bauen (inkl. automatischer Protobuf/gRPC-Codegenerierung) und alle 34 Tests ausführen
+./gradlew clean build
+
+# Server starten (REST auf Port 8080, gRPC auf Port 9090)
+./gradlew bootRun
+
+# Python-Client vorbereiten und ausführen
+python3 -m venv client/.venv
+client/.venv/bin/pip install -r client/requirements.txt
+./client/generate_protos.sh
+client/.venv/bin/python client/flood_monitor_client.py stations
+client/.venv/bin/python client/flood_monitor_client.py subscribe ST-001
+```
 
 ---
 

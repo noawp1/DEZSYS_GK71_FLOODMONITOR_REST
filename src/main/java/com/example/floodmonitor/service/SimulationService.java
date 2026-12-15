@@ -8,6 +8,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
@@ -19,20 +21,30 @@ public class SimulationService {
 
     private final StationRepository stationRepository;
     private final MeasurementRepository measurementRepository;
+    private final MeasurementPublisher measurementPublisher;
     private final Random random = new Random();
+    private Clock clock;
 
     @Value("${simulation.enabled:true}")
     private boolean enabled;
 
-    public SimulationService(StationRepository stationRepository, MeasurementRepository measurementRepository) {
+    @Value("${measurement.max-age-minutes:60}")
+    private long maxMeasurementAgeMinutes = 60;
+
+    public SimulationService(StationRepository stationRepository,
+                             MeasurementRepository measurementRepository,
+                             MeasurementPublisher measurementPublisher,
+                             Clock clock) {
         this.stationRepository = stationRepository;
         this.measurementRepository = measurementRepository;
+        this.measurementPublisher = measurementPublisher;
+        this.clock = clock;
     }
 
     @PostConstruct
     public void initInitialData() {
         // Pre-populate realistic historical measurements (e.g. 5 historical data points)
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         List<Station> stations = stationRepository.findAll();
 
         for (Station station : stations) {
@@ -75,7 +87,7 @@ public class SimulationService {
     }
 
     public void simulateStep() {
-        Instant now = Instant.now();
+        Instant now = clock.instant();
         List<Station> stations = stationRepository.findAll();
 
         for (Station station : stations) {
@@ -92,8 +104,14 @@ public class SimulationService {
             }
 
             Measurement next = generateNextMeasurement(station, prev, now);
-            measurementRepository.save(next);
+            recordMeasurement(next);
         }
+    }
+
+    public Measurement recordMeasurement(Measurement measurement) {
+        measurementRepository.save(measurement);
+        measurementPublisher.publish(measurement);
+        return measurement;
     }
 
     public Measurement generateNextMeasurement(Station station, Measurement prev, Instant timestamp) {
@@ -151,11 +169,22 @@ public class SimulationService {
         return WarningLevel.NORMAL;
     }
 
+    public WarningLevel calculateWarningLevel(Station station, double waterLevel, StationStatus status, Instant timestamp) {
+        if (timestamp == null || timestamp.isBefore(clock.instant().minus(Duration.ofMinutes(maxMeasurementAgeMinutes)))) {
+            return WarningLevel.UNKNOWN;
+        }
+        return calculateWarningLevel(station, waterLevel, status);
+    }
+
     public boolean isEnabled() {
         return enabled;
     }
 
     public void setEnabled(boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public void setClock(Clock clock) {
+        this.clock = clock;
     }
 }

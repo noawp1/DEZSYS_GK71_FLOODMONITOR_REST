@@ -5,4 +5,9 @@ bin/
 .idea/
 *.iml
 .vscode/
+client/.venv/
+client/generated/
+**/__pycache__/
+*.pyc
+
 
